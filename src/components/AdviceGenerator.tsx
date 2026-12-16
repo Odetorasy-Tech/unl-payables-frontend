@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { parseWorkbook, type PaymentRow } from "@/lib/parse";
+import { parseWorkbook, vendorKey, type PaymentRow } from "@/lib/parse";
 import { buildAdvicesZip, groupByVendor, type AdviceOptions } from "@/lib/advice";
 import { deduction, fmtDate, money, round2 } from "@/lib/money";
 
@@ -87,6 +87,20 @@ export default function AdviceGenerator() {
     );
   }, [rows, search]);
 
+  // Visible rows grouped by beneficiary (see assignGroups), A-Z. One group = one advice.
+  const visibleGroups = useMemo(() => {
+    const map = new Map<string, PaymentRow[]>();
+    for (const r of visible) {
+      const k = vendorKey(r);
+      map.set(k, [...(map.get(k) ?? []), r]);
+    }
+    return [...map.entries()]
+      .map(([key, rs]) => ({ key, name: rs[0].vendorName, currency: rs[0].currency, rows: rs }))
+      .sort((a, b) => (a.name || "~").localeCompare(b.name || "~") || a.currency.localeCompare(b.currency));
+  }, [visible]);
+
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
   const selectableVisible = visible.filter((r) => !r.problems.length);
   const allVisibleSelected = selectableVisible.length > 0 && selectableVisible.every((r) => selected.has(r.id));
 
@@ -118,6 +132,28 @@ export default function AdviceGenerator() {
         if (allVisibleSelected) n.delete(r.id);
         else n.add(r.id);
       }
+      return n;
+    });
+  }
+
+  function toggleGroup(rs: PaymentRow[]) {
+    const ok = rs.filter((r) => !r.problems.length);
+    const all = ok.length > 0 && ok.every((r) => selected.has(r.id));
+    setSelected((s) => {
+      const n = new Set(s);
+      for (const r of ok) {
+        if (all) n.delete(r.id);
+        else n.add(r.id);
+      }
+      return n;
+    });
+  }
+
+  function toggleCollapse(key: string) {
+    setCollapsed((c) => {
+      const n = new Set(c);
+      if (n.has(key)) n.delete(key);
+      else n.add(key);
       return n;
     });
   }
@@ -199,7 +235,7 @@ export default function AdviceGenerator() {
           <section className="card">
             <div className="table-head">
               <h2>3. Tick the payments that were paid</h2>
-              <input className="search" placeholder="Search vendor, invoice no..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input className="search" placeholder="Search beneficiary, invoice no..." value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
             <div className="table-wrap">
               <table>
@@ -208,7 +244,7 @@ export default function AdviceGenerator() {
                     <th>
                       <input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} disabled={!selectableVisible.length} />
                     </th>
-                    <th>Beneficiary</th>
+                    <th>Beneficiary / description</th>
                     <th>Invoice no.</th>
                     <th>Invoice date</th>
                     <th>Cur.</th>
@@ -220,42 +256,73 @@ export default function AdviceGenerator() {
                     <th>Sheet / row</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {visible.map((r) => {
-                    const blocked = r.problems.length > 0;
-                    return (
-                      <tr key={r.id} className={blocked ? "blocked" : selected.has(r.id) ? "picked" : ""} onClick={() => !blocked && toggle(r.id)}>
+                {visibleGroups.map((g) => {
+                  const ok = g.rows.filter((r) => !r.problems.length);
+                  const picked = ok.filter((r) => selected.has(r.id));
+                  const isOpen = !collapsed.has(g.key);
+                  return (
+                    <tbody key={g.key}>
+                      <tr className="group" onClick={() => toggleCollapse(g.key)}>
                         <td onClick={(e) => e.stopPropagation()}>
-                          <input type="checkbox" checked={selected.has(r.id)} disabled={blocked} onChange={() => toggle(r.id)} />
+                          <input
+                            type="checkbox"
+                            checked={ok.length > 0 && picked.length === ok.length}
+                            ref={(el) => {
+                              if (el) el.indeterminate = picked.length > 0 && picked.length < ok.length;
+                            }}
+                            disabled={!ok.length}
+                            onChange={() => toggleGroup(g.rows)}
+                          />
                         </td>
-                        <td>
-                          {r.beneficiary || <em>-</em>}
-                          {blocked && <div className="issue">{r.problems.join("; ")}</div>}
-                          {r.warnings.map((w) => (
-                            <div key={w} className="warn">{w}</div>
-                          ))}
+                        <td colSpan={7}>
+                          <span className="caret">{isOpen ? "\u25BE" : "\u25B8"}</span> {g.name || <em>No beneficiary</em>}
+                          <span className="count">
+                            {g.rows.length} invoice(s){picked.length ? `, ${picked.length} ticked` : ""}
+                          </span>
                         </td>
-                        <td>{r.invoiceNo}</td>
-                        <td>{fmtDate(r.invoiceDate)}</td>
-                        <td>{r.currency}</td>
-                        <td className="num">{money(r.gross)}</td>
-                        <td className="num">{money(r.vat)}</td>
-                        <td className="num">
-                          {r.deductions.map((d) => (
-                            <div key={d.label}>
-                              {d.label} {deduction(d.amount)}
-                            </div>
-                          ))}
+                        <td className="num strong">
+                          {g.currency} {money(g.rows.reduce((t, r) => t + r.payable, 0))}
                         </td>
-                        <td className="num strong">{money(r.payable)}</td>
-                        <td>{r.remark}</td>
-                        <td className="muted">
-                          {r.sheet} / {r.rowNumber}
-                        </td>
+                        <td colSpan={2} />
                       </tr>
-                    );
-                  })}
-                </tbody>
+                      {isOpen &&
+                        g.rows.map((r) => {
+                          const blocked = r.problems.length > 0;
+                          return (
+                            <tr key={r.id} className={blocked ? "blocked" : selected.has(r.id) ? "picked" : ""} onClick={() => !blocked && toggle(r.id)}>
+                              <td onClick={(e) => e.stopPropagation()}>
+                                <input type="checkbox" checked={selected.has(r.id)} disabled={blocked} onChange={() => toggle(r.id)} />
+                              </td>
+                              <td className="indent">
+                                <span className="muted">{r.description || "-"}</span>
+                                {blocked && <div className="issue">{r.problems.join("; ")}</div>}
+                                {r.warnings.map((w) => (
+                                  <div key={w} className="warn">{w}</div>
+                                ))}
+                              </td>
+                              <td>{r.invoiceNo}</td>
+                              <td>{fmtDate(r.invoiceDate)}</td>
+                              <td>{r.currency}</td>
+                              <td className="num">{money(r.gross)}</td>
+                              <td className="num">{money(r.vat)}</td>
+                              <td className="num">
+                                {r.deductions.map((d) => (
+                                  <div key={d.label}>
+                                    {d.label} {deduction(d.amount)}
+                                  </div>
+                                ))}
+                              </td>
+                              <td className="num strong">{money(r.payable)}</td>
+                              <td>{r.remark}</td>
+                              <td className="muted">
+                                {r.sheet} / {r.rowNumber}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  );
+                })}
               </table>
             </div>
           </section>
@@ -263,7 +330,7 @@ export default function AdviceGenerator() {
           <section className="card actions">
             <div>
               <strong>{selectedRows.length}</strong> payment(s) selected, <strong>{groups.length}</strong> advice(s) for{" "}
-              <strong>{new Set(groups.map((g) => g.vendor.toUpperCase())).size}</strong> vendor(s).
+              <strong>{new Set(groups.map((g) => g.vendor)).size}</strong> beneficiary(ies).
               {[...totals].map(([c, t]) => (
                 <span key={c} className="total">
                   {c} {money(t)}

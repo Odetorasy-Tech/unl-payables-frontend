@@ -29,6 +29,10 @@ export interface PaymentRow {
   problems: string[];
   /** Figures that don't add up. Shown, but the row can still be selected. */
   warnings: string[];
+  /** Same value for every payment to the same beneficiary (see assignGroups). */
+  groupKey: string;
+  /** Name printed on the advice: the spelling used most often in the group. */
+  vendorName: string;
 }
 
 export interface ParseResult {
@@ -242,14 +246,86 @@ export async function parseWorkbook(file: File): Promise<ParseResult> {
         remark: remark.join(" "),
         problems,
         warnings,
+        groupKey: "",
+        vendorName: beneficiary,
       });
     }
   });
 
+  assignGroups(rows);
   return { rows, skippedSheets };
 }
 
-/** Vendor grouping key: same name (case and spacing ignored) and same currency. */
+/**
+ * Name with spelling noise removed, so these all match:
+ * "Botmot Nigeria Limited", "BOTMOT NIG. LTD", "Botmot Nigeria Ltd."
+ */
+export function normalizeName(name: string): string {
+  return ` ${name.toUpperCase().replace(/&/g, " AND ").replace(/[^A-Z0-9]+/g, " ")} `
+    .replace(/ LIMITED /g, " LTD ")
+    .replace(/ NIGERIA /g, " NIG ")
+    .replace(/ COMPANY /g, " CO ")
+    .replace(/ INTERNATIONAL /g, " INTL ")
+    .replace(/ ENTERPRISES? /g, " ENT ")
+    .replace(/ SERVICES? /g, " SERV ")
+    .replace(/ THE /g, " ")
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+/** TIN digits only; too short to trust means "no TIN". */
+function normalizeTin(tin: string): string {
+  const d = tin.replace(/\D/g, "");
+  return d.length >= 6 ? d : "";
+}
+
+/**
+ * Puts every payment to the same beneficiary in one group, per currency.
+ * Two payments are the same beneficiary when their names match after
+ * normalizeName, or when they carry the same TIN.
+ */
+export function assignGroups(rows: PaymentRow[]): void {
+  const parent = rows.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (a: number, b: number) => {
+    parent[find(a)] = find(b);
+  };
+
+  const firstByName = new Map<string, number>();
+  const firstByTin = new Map<string, number>();
+  rows.forEach((r, i) => {
+    const name = normalizeName(r.beneficiary);
+    if (name) {
+      const k = `${name}|${r.currency}`;
+      if (firstByName.has(k)) union(i, firstByName.get(k)!);
+      else firstByName.set(k, i);
+    }
+    const tin = normalizeTin(r.tin);
+    if (tin) {
+      const k = `${tin}|${r.currency}`;
+      if (firstByTin.has(k)) union(i, firstByTin.get(k)!);
+      else firstByTin.set(k, i);
+    }
+  });
+
+  const members = new Map<number, PaymentRow[]>();
+  rows.forEach((r, i) => {
+    const root = find(i);
+    members.set(root, [...(members.get(root) ?? []), r]);
+  });
+
+  for (const [root, rs] of members) {
+    const counts = new Map<string, number>();
+    for (const r of rs) if (r.beneficiary) counts.set(r.beneficiary, (counts.get(r.beneficiary) ?? 0) + 1);
+    const name = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? "";
+    for (const r of rs) {
+      r.groupKey = name ? `${root}|${r.currency}` : `~no-name|${r.id}`;
+      r.vendorName = name;
+    }
+  }
+}
+
+/** Grouping key: one advice per key. */
 export function vendorKey(r: PaymentRow): string {
-  return `${r.beneficiary.toUpperCase()}|${r.currency}`;
+  return r.groupKey;
 }

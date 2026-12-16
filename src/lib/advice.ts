@@ -47,10 +47,10 @@ export function groupByVendor(rows: PaymentRow[], opts: AdviceOptions): AdviceGr
     map.set(k, [...(map.get(k) ?? []), r]);
   }
   return [...map.values()]
-    .sort((a, b) => a[0].beneficiary.localeCompare(b[0].beneficiary) || a[0].currency.localeCompare(b[0].currency))
+    .sort((a, b) => a[0].vendorName.localeCompare(b[0].vendorName) || a[0].currency.localeCompare(b[0].currency))
     .map((rs, i) => ({
       adviceNumber: adviceNumber(opts.prefix, opts.startNumber + i),
-      vendor: rs[0].beneficiary,
+      vendor: rs[0].vendorName,
       currency: rs[0].currency,
       rows: rs,
       total: round2(rs.reduce((s, r) => s + r.payable, 0)),
